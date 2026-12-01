@@ -346,53 +346,57 @@ class ExtendedQuality:
         """
         seed_clusters = {}
         iteration = 0
-        while len(self.data) > 2 and len(self.data) > self.n_seeds:
-            # Select the initial seeds
-            all_seeds = self._choose_seed_method()
-            
-            # Propose clusters for each seed
-            candidate_cluster = []
-            for index, seed in enumerate(all_seeds):
-                current_cluster = []
-                for i, candidate in enumerate(self.data):
-                    value = extended_comparison(np.array([seed, candidate]), data_type='full', 
-                                                metric=self.metric, N_atoms=self.N_atoms)
-                    if value <= self.threshold:
-                        current_cluster.append(candidate)
-                candidate_cluster.append(current_cluster)
-            
-            # Find the winner cluster
-            max_indices = [i for i, cluster in enumerate(candidate_cluster) \
-                if len(cluster) == max(len(c) for c in candidate_cluster)]
-            max_clusters = [candidate_cluster[i] for i in max_indices]
-            if len(max_indices) == 1:
-                winner = max_clusters[0]
-                seed_clusters[iteration] = winner
-            else:
-                sim_threshold = 9999
-                index = len(max_clusters) + 1
-                for i, c in enumerate(max_clusters):
-                    sim = extended_comparison(np.array(c), data_type='full', 
-                                              metric=self.metric, N_atoms=self.N_atoms)
-                    if sim < sim_threshold:
-                        sim_threshold = sim
-                        index = i
-                if sim_threshold == 9999:
-                    index = 0
-                winner = max_clusters[index]
-                seed_clusters[iteration] = winner
-            
-            # Remove winner cluster from the original dataset
-            for i in winner:
-                self.data = self.data[~np.all(self.data == i, axis=1)]
-            
-            # Check similarity and reject low density clusters
-            if not self.check_sim or self._check_sim(winner):
-                seed_clusters = self._low_density_termination(seed_clusters, winner, iteration)
-                iteration += 1
-            else:
-                seed_clusters[iteration] = []
-                break
+        orig_data = self.data
+        try:
+            while len(self.data) > 2 and len(self.data) > self.n_seeds:
+                # Select the initial seeds
+                all_seeds = self._choose_seed_method()
+                
+                # Propose clusters for each seed
+                candidate_cluster = []
+                for index, seed in enumerate(all_seeds):
+                    current_cluster = []
+                    for i, candidate in enumerate(self.data):
+                        value = extended_comparison(np.array([seed, candidate]), data_type='full', 
+                                                    metric=self.metric, N_atoms=self.N_atoms)
+                        if value <= self.threshold:
+                            current_cluster.append(candidate)
+                    candidate_cluster.append(current_cluster)
+                
+                # Find the winner cluster
+                max_indices = [i for i, cluster in enumerate(candidate_cluster) \
+                    if len(cluster) == max(len(c) for c in candidate_cluster)]
+                max_clusters = [candidate_cluster[i] for i in max_indices]
+                if len(max_indices) == 1:
+                    winner = max_clusters[0]
+                    seed_clusters[iteration] = winner
+                else:
+                    sim_threshold = 9999
+                    index = len(max_clusters) + 1
+                    for i, c in enumerate(max_clusters):
+                        sim = extended_comparison(np.array(c), data_type='full', 
+                                                  metric=self.metric, N_atoms=self.N_atoms)
+                        if sim < sim_threshold:
+                            sim_threshold = sim
+                            index = i
+                    if sim_threshold == 9999:
+                        index = 0
+                    winner = max_clusters[index]
+                    seed_clusters[iteration] = winner
+                
+                # Remove winner cluster from the working dataset
+                for i in winner:
+                    self.data = self.data[~np.all(self.data == i, axis=1)]
+                
+                # Check similarity and reject low density clusters
+                if not self.check_sim or self._check_sim(winner):
+                    seed_clusters = self._low_density_termination(seed_clusters, winner, iteration)
+                    iteration += 1
+                else:
+                    seed_clusters[iteration] = []
+                    break
+        finally:
+            self.data = orig_data
         return seed_clusters
     
 
