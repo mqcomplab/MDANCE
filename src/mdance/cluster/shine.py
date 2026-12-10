@@ -154,6 +154,12 @@ class Shine:
             The MSD pairwise distances between the trajectories 
             using the merge scheme.
         """
+        msds = {}
+        def pathway_msd(k):
+            if k not in msds:
+                msds[k] = extended_comparison(self.pathways[k], metric=self.metric, N_atoms=self.N_atoms)
+            return msds[k]
+
         distances = []
         for i in self.pathways.keys():
             distances.append([])
@@ -165,20 +171,20 @@ class Shine:
                     if self.merge_scheme == 'intra':
                         d = extended_comparison(combined, metric=self.metric, N_atoms=self.N_atoms)
                     elif self.merge_scheme == 'inter':
-                        d = (extended_comparison(combined, metric=self.metric, N_atoms=self.N_atoms) * len(combined)**2 - (extended_comparison(self.pathways[i], metric=self.metric, N_atoms=self.N_atoms)*\
-                            len(self.pathways[i])**2 + extended_comparison(self.pathways[j], metric=self.metric, N_atoms=self.N_atoms)*len(self.pathways[j])**2))/(len(self.pathways[i]) * len(self.pathways[j]))
+                        d = (extended_comparison(combined, metric=self.metric, N_atoms=self.N_atoms) * len(combined)**2 - (pathway_msd(i)*\
+                            len(self.pathways[i])**2 + pathway_msd(j)*len(self.pathways[j])**2))/(len(self.pathways[i]) * len(self.pathways[j]))
                     elif self.merge_scheme == 'semi_sum':
                         d = extended_comparison(combined, metric=self.metric, N_atoms=self.N_atoms) - 0.5 * \
-                            (extended_comparison(self.pathways[i], metric=self.metric, N_atoms=self.N_atoms) + \
-                                extended_comparison(self.pathways[j], metric=self.metric, N_atoms=self.N_atoms))
+                            (pathway_msd(i) + \
+                                pathway_msd(j))
                     elif self.merge_scheme == 'max':
                         d = extended_comparison(combined, metric=self.metric, N_atoms=self.N_atoms) - max(
-                            extended_comparison(self.pathways[i], metric=self.metric, N_atoms=self.N_atoms), 
-                            extended_comparison(self.pathways[j], metric=self.metric, N_atoms=self.N_atoms))
+                            pathway_msd(i), 
+                            pathway_msd(j))
                     elif self.merge_scheme == 'min':
                         d = extended_comparison(combined, metric=self.metric, N_atoms=self.N_atoms) - min(
-                            extended_comparison(self.pathways[i], metric=self.metric, N_atoms=self.N_atoms), 
-                            extended_comparison(self.pathways[j], metric=self.metric, N_atoms=self.N_atoms))
+                            pathway_msd(i), 
+                            pathway_msd(j))
                     elif self.merge_scheme == 'haus':
                         d = max(directed_hausdorff(self.pathways[j], self.pathways[i])[0], 
                                 directed_hausdorff(self.pathways[i], self.pathways[j])[0])
