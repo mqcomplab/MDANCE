@@ -262,9 +262,14 @@ class HELM:
             self.gen_cluster_dists(previous_clusters)
         else:
             dists_to_new_cluster = np.ones(len(previous_clusters)-1) * np.inf
-            for i, _ in enumerate(previous_clusters[:-1]):
-                helm_sim = self.calc(previous_clusters, i, j=-1)
-                dists_to_new_cluster[i] = helm_sim
+            stacked = self._stack(previous_clusters)
+            if stacked is not None:
+                i = np.arange(len(previous_clusters) - 1)
+                dists_to_new_cluster[:] = self._calc_many(stacked, i, np.full_like(i, len(previous_clusters) - 1))
+            else:
+                for i, _ in enumerate(previous_clusters[:-1]):
+                    helm_sim = self.calc(previous_clusters, i, j=-1)
+                    dists_to_new_cluster[i] = helm_sim
             
             # Add the new cluster to the distance matrix.
             self.cluster_dists = np.hstack((self.cluster_dists, dists_to_new_cluster[:, np.newaxis]))
@@ -347,6 +352,62 @@ class HELM:
         
         return helm_sim
 
+    def _stack(self, clusters):
+        """Column sums, squared sums and sizes of ``clusters`` as arrays for
+        ``_calc_many``, or None when ``calc`` cannot be reproduced exactly on them
+        together (metrics other than ``MSD``, or sums that are not 1D float64 or
+        int64 arrays of one dtype and shape).
+        """
+        if self.metric != 'MSD' or self.merge_scheme not in ('intra', 'inter', 'half') or not clusters:
+            return None
+        first = clusters[0][1][0]
+        if not isinstance(first, np.ndarray) or first.ndim != 1 or first.dtype not in (np.float64, np.int64):
+            return None
+        for cluster in clusters:
+            if not all(isinstance(s, np.ndarray) and s.dtype == first.dtype and s.shape == first.shape
+                       for s in cluster[1]):
+                return None
+            if not isinstance(cluster[2], (int, np.integer)) or isinstance(cluster[2], bool):
+                return None
+        return (np.array([cluster[1][0] for cluster in clusters]),
+                np.array([cluster[1][1] for cluster in clusters]),
+                np.array([cluster[2] for cluster in clusters], dtype=np.int64))
+
+    def _calc_many(self, stacked, i, j):
+        """``calc`` for the cluster pairs ``(i[k], j[k])``, computed together with
+        the same arithmetic.
+
+        Parameters
+        ----------
+        stacked : tuple
+            Output of ``_stack`` for the clusters.
+        i, j : numpy.ndarray
+            Indices of the first and second cluster of each pair.
+
+        Returns
+        -------
+        numpy.ndarray
+            Similarity of each pair, as ``calc`` returns it.
+        """
+        c_sums, sq_sums, ns = stacked
+
+        def msd(c_sum, sq_sum, n):
+            # extended_comparison takes N=0 as len([c_sum, sq_sum]) and returns 0 for N=1
+            n = np.where(n == 0, 2, n)
+            value = np.sum(2 * (n[:, None] * sq_sum - c_sum ** 2), axis=1) / (n ** 2) / self.N_atoms
+            return np.where(n == 1, 0, value)
+
+        n_a, n_b = ns[i], ns[j]
+        sim_a = msd(c_sums[i], sq_sums[i], n_a)
+        sim_b = msd(c_sums[j], sq_sums[j], n_b)
+        n = n_a + n_b
+        sim = msd(c_sums[i] + c_sums[j], sq_sums[i] + sq_sums[j], n)
+        if self.merge_scheme == 'intra':
+            return sim
+        elif self.merge_scheme == 'inter':
+            return ((sim * n ** 2) - (sim_a * n_a ** 2) - (sim_b * n_b ** 2)) / (n_a * n_b)
+        return sim - ((sim_a + sim_b) / 2)
+
 
     def gen_cluster_dists(self, previous_clusters):
         """Generates pairwise similarity matrix for the initial clusters
@@ -362,7 +423,12 @@ class HELM:
             pairwise similarity matrix
         """
         self.cluster_dists = np.ones((len(previous_clusters), len(previous_clusters)))*np.inf
+        stacked = self._stack(previous_clusters)
         for i in range(len(previous_clusters)):
+            if stacked is not None:
+                j = np.arange(i + 1, len(previous_clusters))
+                self.cluster_dists[i, i + 1:] = self._calc_many(stacked, np.full_like(j, i), j)
+                continue
             for j in range(i + 1, len(previous_clusters)):
                 helm_sim = self.calc(previous_clusters, i, j=j)
                 self.cluster_dists[i, j] = helm_sim
@@ -390,7 +456,14 @@ class HELM:
         previous_clusters = self.cluster_dict[N]
 
         distances = []
+        stacked = self._stack(previous_clusters) if N > 1 else None
         for i in range(N):
+            if stacked is not None:
+                j = np.delete(np.arange(N), i)
+                row = np.zeros(N)
+                row[j] = self._calc_many(stacked, np.full_like(j, i), j)
+                distances.append(row)
+                continue
             distances.append([])
             for j in range(N):
                 if i == j:
