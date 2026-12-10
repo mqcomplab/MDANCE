@@ -66,3 +66,151 @@ def test_equal_preserves_data_for_labels_and_best_frames():
     best_indices = eQ.find_best_frames_indices(best_frames, sieve=2)
     assert best_indices.shape == (sum(len(v) for v in best_frames), 2)
     assert np.all(best_indices[:, 0] % 2 == 0)
+
+
+from mdance.tools.bts import extended_comparison
+
+
+class _ReferenceEQ(ExtendedQuality):
+    """The original one-pair-at-a-time eQual, kept to check the fast version."""
+
+    def grow_clusters(self):
+        seed_clusters = {}
+        iteration = 0
+        orig_data = self.data
+        try:
+            while len(self.data) > 2 and len(self.data) > self.n_seeds:
+                all_seeds = self._choose_seed_method()
+                candidate_cluster = []
+                for seed in all_seeds:
+                    current_cluster = []
+                    for candidate in self.data:
+                        value = extended_comparison(np.array([seed, candidate]), data_type='full',
+                                                    metric=self.metric, N_atoms=self.N_atoms)
+                        if value <= self.threshold:
+                            current_cluster.append(candidate)
+                    candidate_cluster.append(current_cluster)
+                max_len = max(len(c) for c in candidate_cluster)
+                max_clusters = [c for c in candidate_cluster if len(c) == max_len]
+                if len(max_clusters) == 1:
+                    winner = max_clusters[0]
+                else:
+                    sim_threshold = 9999
+                    index = 0
+                    for i, c in enumerate(max_clusters):
+                        sim = extended_comparison(np.array(c), data_type='full',
+                                                  metric=self.metric, N_atoms=self.N_atoms)
+                        if sim < sim_threshold:
+                            sim_threshold = sim
+                            index = i
+                    winner = max_clusters[index]
+                seed_clusters[iteration] = winner
+                for i in winner:
+                    self.data = self.data[~np.all(self.data == i, axis=1)]
+                if not self.check_sim or self._check_sim(winner):
+                    seed_clusters = self._low_density_termination(seed_clusters, winner, iteration)
+                    iteration += 1
+                else:
+                    seed_clusters[iteration] = []
+                    break
+        finally:
+            self.data = orig_data
+        return seed_clusters
+
+    def labels(self, clusters, sieve):
+        out = []
+        for i, frame in enumerate(self.data):
+            for k, v in clusters.items():
+                if any((frame == x).all() for x in v):
+                    out.append((i * sieve, k))
+                    break
+        return np.array(out)
+
+    def find_best_frames_indices(self, best_frames, sieve):
+        out = []
+        for i, frame in enumerate(self.data):
+            for k, v in enumerate(best_frames):
+                if any((frame == x).all() for x in v):
+                    out.append((i * sieve, k))
+                    break
+        out = np.array(out)
+        return out[out[:, 1].argsort()]
+
+
+def _assert_same_clusters(a, b):
+    assert list(a.keys()) == list(b.keys())
+    for k in a:
+        assert np.array_equal(np.array(a[k]), np.array(b[k]))
+
+
+@pytest.mark.parametrize('seed_method', ['greedy', 'medoid', 'comp_sim', 'vanilla'])
+@pytest.mark.parametrize('check_sim', [True, False])
+def test_equal_matches_reference(blobs, seed_method, check_sim):
+    """
+    The fast eQual gives the same clusters, labels and best frames as the original.
+    """
+    data, _ = blobs
+    kw = dict(data=data[:400], threshold=0.8, metric='MSD', N_atoms=1,
+              seed_method=seed_method, n_seeds=3, check_sim=check_sim,
+              reject_lowd=True, sim_threshold=2, min_samples=3)
+    fast, ref = ExtendedQuality(**kw), _ReferenceEQ(**kw)
+    c_fast, c_ref = fast.run(), ref.run()
+    _assert_same_clusters(c_fast, c_ref)
+    assert np.array_equal(fast.labels(c_fast, sieve=3), ref.labels(c_ref, sieve=3))
+    if c_ref:
+        best = ref.calculate_best_frames(c_ref, n_structures=3)
+        assert np.array_equal(fast.find_best_frames_indices(best, sieve=3),
+                              ref.find_best_frames_indices(best, sieve=3))
+
+
+def test_equal_matches_reference_ties():
+    """
+    Grid data gives seed clusters of equal size, which exercises the tie-break.
+    """
+    g = np.arange(6, dtype=float)
+    data = np.array([(x, y) for x in g for y in g])
+    kw = dict(data=data, threshold=0.5, metric='MSD', N_atoms=1,
+              seed_method='medoid', n_seeds=4, check_sim=False, reject_lowd=False)
+    _assert_same_clusters(ExtendedQuality(**kw).run(), _ReferenceEQ(**kw).run())
+
+
+def test_labels_skip_unclustered_and_keep_first_cluster():
+    """
+    Frames in no cluster are left out; a frame in two clusters gets the first.
+    """
+    data = np.array([[0., 0.], [1., 1.], [2., 2.], [-0., 0.]])
+    eQ = ExtendedQuality(data=data, threshold=1, metric='MSD', N_atoms=1, reject_lowd=False)
+    clusters = {0: [np.array([1., 1.])], 1: [np.array([0., 0.]), np.array([1., 1.])]}
+    assert np.array_equal(eQ.labels(clusters, sieve=1), [[0, 1], [1, 0], [3, 1]])
+
+
+def test_seed_masks_match_reference_at_threshold_boundary(blobs):
+    """
+    Objects exactly at the threshold land on the same side as with the original
+    arithmetic, even with large coordinates where rounding errors are largest.
+    """
+    data, _ = blobs
+    data = data[:300] + 1e4
+    seed = data[[0]]
+    exact = np.array([extended_comparison(np.array([seed[0], x]), data_type='full',
+                                          metric='MSD', N_atoms=1) for x in data])
+    for threshold in exact[1:60]:
+        eQ = ExtendedQuality(data=data, threshold=threshold, metric='MSD', N_atoms=1,
+                             reject_lowd=False)
+        assert np.array_equal(eQ._seed_masks(seed)[0], exact <= threshold)
+
+
+@pytest.mark.parametrize('data_dtype, seed_dtype', [(np.float32, np.float32), (np.float32, np.float64),
+                                                     (np.float64, np.float32), (np.int64, np.float64)])
+def test_seed_masks_match_reference_mixed_dtypes(data_dtype, seed_dtype):
+    """
+    The threshold check matches the original arithmetic for any data and seed dtypes.
+    """
+    rng = np.random.default_rng(0)
+    data = (rng.normal(size=(200, 3)) * 10 + 1e3).astype(data_dtype)
+    seeds = (data[:2] + rng.normal(size=(2, 3))).astype(seed_dtype)
+    exact = np.array([[extended_comparison(np.array([s, x]), data_type='full', metric='MSD', N_atoms=7)
+                       for x in data] for s in seeds])
+    for threshold in exact[0, :40]:
+        eQ = ExtendedQuality(data=data, threshold=threshold, metric='MSD', N_atoms=7, reject_lowd=False)
+        assert np.array_equal(eQ._seed_masks(seeds), exact <= threshold)
