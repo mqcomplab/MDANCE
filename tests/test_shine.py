@@ -231,3 +231,38 @@ def test_plot(pathways):
                 frac=0.25)
     mod.run()
     assert mod.plot() is not None
+
+@pytest.mark.parametrize('merge_scheme', ['inter', 'semi_sum', 'max', 'min'])
+def test_msdmatrix_matches_reference(merge_scheme):
+    """
+    Reusing each pathway's own MSD gives the same matrix as recomputing it for every pair.
+    """
+    from mdance.tools.bts import extended_comparison, refine_dis_matrix
+    rng = np.random.default_rng(0)
+    trajs = [(str(p), rng.normal(size=(int(rng.integers(2, 12)), 6)) * 10 + 1e3) for p in range(8)]
+    mod = Shine(trajs, 'MSD', N_atoms=7, t=2, criterion='maxclust', link='ward',
+                merge_scheme=merge_scheme, sampling=None)
+    paths = mod.process_trajs()
+
+    def ec(x):
+        return extended_comparison(x, metric='MSD', N_atoms=7)
+
+    expected = []
+    for i in paths:
+        expected.append([])
+        for j in paths:
+            if i == j:
+                expected[-1].append(0)
+                continue
+            a, b = paths[i], paths[j]
+            both = ec(np.concatenate((a, b), axis=0))
+            if merge_scheme == 'inter':
+                d = (both * (len(a) + len(b))**2 - (ec(a) * len(a)**2 + ec(b) * len(b)**2)) / (len(a) * len(b))
+            elif merge_scheme == 'semi_sum':
+                d = both - 0.5 * (ec(a) + ec(b))
+            elif merge_scheme == 'max':
+                d = both - max(ec(a), ec(b))
+            else:
+                d = both - min(ec(a), ec(b))
+            expected[-1].append(d)
+    assert np.array_equal(mod.gen_msdmatrix(), refine_dis_matrix(expected))
