@@ -214,3 +214,39 @@ def test_seed_masks_match_reference_mixed_dtypes(data_dtype, seed_dtype):
     for threshold in exact[0, :40]:
         eQ = ExtendedQuality(data=data, threshold=threshold, metric='MSD', N_atoms=7, reject_lowd=False)
         assert np.array_equal(eQ._seed_masks(seeds), exact <= threshold)
+
+
+def test_equal_stops_when_no_seed_captures_objects(blobs):
+    """
+    mini_batch_kmeans seeds are cluster centers, not frames, so they can
+    capture nothing; run() must then stop instead of looping forever.
+    """
+    import signal
+
+    def _timeout(signum, frame):
+        raise TimeoutError('eQual did not terminate')
+
+    data, _ = blobs
+    eQ = ExtendedQuality(data=data[:400], threshold=0.8, metric='MSD', N_atoms=1,
+                         seed_method='mini_batch_kmeans', n_seeds=3,
+                         check_sim=False, reject_lowd=True, min_samples=3)
+    signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(20)
+    try:
+        clusters = eQ.run()
+    finally:
+        signal.alarm(0)
+    assert all(len(v) > 0 for v in clusters.values())
+
+
+def test_best_frames_with_clusters_smaller_than_n_structures():
+    """
+    Clusters with fewer members than n_structures keep all their members.
+    """
+    data = np.array([[0., 0.], [0.1, 0.], [0., 0.1], [5., 5.], [5.1, 5.]])
+    eQ = ExtendedQuality(data=data, threshold=1, metric='MSD', N_atoms=1, reject_lowd=False)
+    clusters = {0: list(data[:3]), 1: list(data[3:])}
+    best_frames = eQ.calculate_best_frames(clusters, n_structures=3)
+    assert [len(v) for v in best_frames] == [3, 2]
+    best_indices = eQ.find_best_frames_indices(best_frames, sieve=1)
+    assert best_indices.tolist() == [[0, 0], [1, 0], [2, 0], [3, 1], [4, 1]]

@@ -356,6 +356,11 @@ class ExtendedQuality:
                 masks = self._seed_masks(all_seeds)
                 sizes = masks.sum(axis=1)
                 
+                # Stop if no seed captured any object; nothing would be removed
+                # and the loop would never end
+                if sizes.max() == 0:
+                    break
+                
                 # Find the winner cluster
                 max_indices = np.flatnonzero(sizes == sizes.max())
                 if len(max_indices) == 1:
@@ -537,8 +542,9 @@ class ExtendedQuality:
         
         Returns
         -------
-        numpy.ndarray
-            Array of the best frames.
+        list of list of numpy.ndarray
+            Best frames of each cluster. A cluster with fewer than
+            ``n_structures`` members keeps all of them, so lengths can differ.
         """
         best_frames = []
         for v in clusters.values():
@@ -555,7 +561,7 @@ class ExtendedQuality:
                 sorted_indices = np.argsort(msd_to_medoid[:, 1])
             best_n_structures = [v[idx] for idx in sorted_indices[:n_structures]]
             best_frames.append(best_n_structures)
-        return np.array(best_frames)
+        return best_frames
     
 
     def find_best_frames_indices(self, best_frames, sieve):
@@ -564,8 +570,8 @@ class ExtendedQuality:
 
         Parameters
         ----------
-        best_frames : numpy.ndarray
-            Array of the best frames.
+        best_frames : list of list of numpy.ndarray
+            Best frames of each cluster, as returned by ``calculate_best_frames``.
         sieve : int
             The sieve value used to select the frames.
         
