@@ -33,3 +33,36 @@ def test_equal(blobs):
                         '0.081000', '0.066000', '0.060000', 
                         '0.055000', '0.048000', '0.047000', 
                         '0.046000', '0.042000', '0.039000']
+
+
+def test_equal_preserves_data_for_labels_and_best_frames():
+    """
+    Test that run() preserves self.data so labels() and find_best_frames_indices() work.
+    """
+    data, _ = make_blobs(n_samples=60, centers=3, n_features=2, random_state=0)
+    eQ = ExtendedQuality(
+        data=data,
+        threshold=1.5,
+        metric='MSD',
+        N_atoms=1,
+        seed_method='greedy',
+        n_seeds=3,
+        check_sim=False,
+        reject_lowd=True,
+        min_samples=2,
+    )
+    clusters = eQ.run()
+
+    assert len(eQ.data) == len(data)
+    assert np.array_equal(eQ.data, data)
+
+    labels = eQ.labels(clusters, sieve=2)
+    expected_count = sum(len(v) for v in clusters.values())
+    assert labels.shape == (expected_count, 2)
+    assert np.all(labels[:, 0] % 2 == 0)
+    assert set(labels[:, 1]) == set(clusters.keys())
+
+    best_frames = eQ.calculate_best_frames(clusters, n_structures=2)
+    best_indices = eQ.find_best_frames_indices(best_frames, sieve=2)
+    assert best_indices.shape == (sum(len(v) for v in best_frames), 2)
+    assert np.all(best_indices[:, 0] % 2 == 0)
