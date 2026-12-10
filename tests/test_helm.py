@@ -380,3 +380,54 @@ def test_initial_pairwise_matrix(toy_helm_mod):
         [1.0466666666666664, 0.9512, 1.3416666666666668, 0.0]]
     
     assert np.allclose(pairwise_matrix, expected_matrix, atol=1e-5)
+
+class _ReferenceHELM(HELM):
+    """HELM with the original one-pair-at-a-time distance loops."""
+
+    def _stack(self, clusters):
+        return None
+
+
+def _random_clusters(rng, n_clusters, dtype):
+    clusters = []
+    for c in range(n_clusters):
+        x = rng.normal(size=(int(rng.choice([1, 2, 7])), 5)) * 10 + 1e3
+        x = x.astype(dtype) if dtype != np.int64 else np.round(x).astype(np.int64)
+        clusters.append([[c], (np.sum(x, axis=0), np.sum(x ** 2, axis=0)), len(x)])
+    return {n_clusters: clusters}
+
+
+@pytest.mark.parametrize('merge_scheme', ['intra', 'inter', 'half'])
+@pytest.mark.parametrize('dtype', [np.float64, np.int64, np.float32])
+def test_helm_matches_reference(merge_scheme, dtype):
+    """
+    The batched distances give the same distance matrices and merges as the original loops.
+    """
+    rng = np.random.default_rng(0)
+    kw = dict(metric='MSD', N_atoms=7, merge_scheme=merge_scheme)
+    fast = HELM(cluster_dict=_random_clusters(rng, 30, dtype), n_clusters=1, **kw)
+    ref = _ReferenceHELM(cluster_dict=_random_clusters(np.random.default_rng(0), 30, dtype), n_clusters=1, **kw)
+    previous = fast.cluster_dict[30]
+    fast.gen_cluster_dists(previous)
+    ref.gen_cluster_dists(previous)
+    assert np.array_equal(fast.cluster_dists, ref.cluster_dists)
+    fast.cluster_dists = ref.cluster_dists = None
+    fast_out, ref_out = fast.run(), ref.run()
+    assert fast_out.keys() == ref_out.keys()
+    for k in fast_out:
+        assert [c[0] for c in fast_out[k]] == [c[0] for c in ref_out[k]]
+    ward = dict(kw, link='ward', n_clusters=3)
+    assert np.array_equal(HELM(cluster_dict=_random_clusters(np.random.default_rng(1), 20, dtype), **ward).initial_pairwise_matrix(),
+                          _ReferenceHELM(cluster_dict=_random_clusters(np.random.default_rng(1), 20, dtype), **ward).initial_pairwise_matrix())
+
+
+def test_helm_single_cluster_ward_matches_reference():
+    """
+    With one cluster the original matrix is integer and refine_dis_matrix fails; the same error is raised.
+    """
+    x = np.ones((3, 4))
+    for cls in (HELM, _ReferenceHELM):
+        helm = cls(cluster_dict={1: [[[0], (x.sum(0), (x ** 2).sum(0)), 3]]}, metric='MSD', N_atoms=1,
+                   link='ward', n_clusters=1)
+        with pytest.raises(TypeError):
+            helm.initial_pairwise_matrix()
