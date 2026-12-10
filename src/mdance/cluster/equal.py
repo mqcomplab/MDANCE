@@ -353,40 +353,29 @@ class ExtendedQuality:
                 all_seeds = self._choose_seed_method()
                 
                 # Propose clusters for each seed
-                candidate_cluster = []
-                for index, seed in enumerate(all_seeds):
-                    current_cluster = []
-                    for i, candidate in enumerate(self.data):
-                        value = extended_comparison(np.array([seed, candidate]), data_type='full', 
-                                                    metric=self.metric, N_atoms=self.N_atoms)
-                        if value <= self.threshold:
-                            current_cluster.append(candidate)
-                    candidate_cluster.append(current_cluster)
+                masks = self._seed_masks(all_seeds)
+                sizes = masks.sum(axis=1)
                 
                 # Find the winner cluster
-                max_indices = [i for i, cluster in enumerate(candidate_cluster) \
-                    if len(cluster) == max(len(c) for c in candidate_cluster)]
-                max_clusters = [candidate_cluster[i] for i in max_indices]
+                max_indices = np.flatnonzero(sizes == sizes.max())
                 if len(max_indices) == 1:
-                    winner = max_clusters[0]
-                    seed_clusters[iteration] = winner
+                    winner_index = max_indices[0]
                 else:
                     sim_threshold = 9999
-                    index = len(max_clusters) + 1
-                    for i, c in enumerate(max_clusters):
-                        sim = extended_comparison(np.array(c), data_type='full', 
+                    winner_index = max_indices[0]
+                    for i in max_indices:
+                        cluster = self.data[masks[i]] if sizes[i] else np.array([])
+                        sim = extended_comparison(cluster, data_type='full',
                                                   metric=self.metric, N_atoms=self.N_atoms)
                         if sim < sim_threshold:
                             sim_threshold = sim
-                            index = i
-                    if sim_threshold == 9999:
-                        index = 0
-                    winner = max_clusters[index]
-                    seed_clusters[iteration] = winner
+                            winner_index = i
+                winner_mask = masks[winner_index]
+                winner = list(self.data[winner_mask])
+                seed_clusters[iteration] = winner
                 
                 # Remove winner cluster from the working dataset
-                for i in winner:
-                    self.data = self.data[~np.all(self.data == i, axis=1)]
+                self.data = self.data[~winner_mask]
                 
                 # Check similarity and reject low density clusters
                 if not self.check_sim or self._check_sim(winner):
@@ -399,6 +388,68 @@ class ExtendedQuality:
             self.data = orig_data
         return seed_clusters
     
+    def _seed_masks(self, seeds):
+        """
+        Finds the objects within the radial threshold of each seed.
+
+        Parameters
+        ----------
+        seeds : numpy.ndarray
+            Seeds of shape (n_seeds, n_features).
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean array of shape (n_seeds, n_objects). Row *s* marks the
+            objects whose distance to seed *s* is at most ``threshold``.
+
+        Notes
+        -----
+        For ``MSD``, the value of :func:`mdance.tools.bts.extended_comparison`
+        on the two-object array ``[seed, object]`` is rewritten as
+        ``(|seed|² + |object|² - 2 seed·object) / (2 N_atoms)``, which takes one
+        matrix-vector product per seed. Objects whose value is within rounding
+        error of ``threshold`` are recomputed with the arithmetic of
+        :func:`mdance.tools.bts.extended_comparison`, so results match it exactly.
+        The rounding error of both forms is below ``8 (n_features + 4) eps``
+        times ``(|seed|² + |object|²) / (2 N_atoms)``; the margin used is four
+        times that. Non-float data is always recomputed. Other metrics are
+        compared one pair at a time.
+        """
+        n_objects = len(self.data)
+        masks = np.zeros((len(seeds), n_objects), dtype=bool)
+        if self.metric == 'MSD':
+            dtypes = (self.data.dtype, seeds.dtype)
+            all_float = all(np.issubdtype(d, np.floating) for d in dtypes)
+            if all_float:
+                eps = max(np.finfo(d).eps for d in dtypes)
+                margin = 32 * (self.data.shape[1] + 4) * eps
+            sq_norms = np.einsum('ij,ij->i', self.data, self.data)
+        for s, seed in enumerate(seeds):
+            if self.metric == 'MSD':
+                scale = (seed @ seed + sq_norms) / (2 * self.N_atoms)
+                msd = scale - (self.data @ seed) / self.N_atoms
+                masks[s] = msd <= self.threshold
+
+                if all_float:
+                    near = np.flatnonzero(np.abs(msd - self.threshold) <= margin * scale)
+                else:
+                    near = np.arange(n_objects)
+                if len(near):
+                    dtype = np.result_type(seed, self.data)
+                    pair_seed = seed.astype(dtype, copy=False)
+                    block = self.data[near].astype(dtype, copy=False)
+                    c_sum = pair_seed + block
+                    sq_sum = pair_seed ** 2 + block ** 2
+                    exact = np.sum(2 * (2 * sq_sum - c_sum ** 2), axis=1) / 4 / self.N_atoms
+                    masks[s, near] = exact <= self.threshold
+            else:
+                for i, candidate in enumerate(self.data):
+                    value = extended_comparison(np.array([seed, candidate]), data_type='full',
+                                                metric=self.metric, N_atoms=self.N_atoms)
+                    masks[s, i] = value <= self.threshold
+        return masks
+
 
     def _check_sim(self, current_cluster):
         """
@@ -523,14 +574,7 @@ class ExtendedQuality:
         numpy.ndarray
             Array of the best frames indices.
         """
-        best_frames_indices = []
-        for i, frame in enumerate(self.data):
-            i = i * sieve
-            for k, v in enumerate(best_frames):
-                if any((frame == x).all() for x in v):
-                    best_frames_indices.append((i, k))
-                    break
-        best_frames_indices = np.array(best_frames_indices)
+        best_frames_indices = self._match_frames(enumerate(best_frames), sieve)
         best_frames_indices = best_frames_indices[best_frames_indices[:, 1].argsort()]
         return best_frames_indices
     
@@ -549,15 +593,68 @@ class ExtendedQuality:
         numpy.ndarray
             Array of the cluster labels.
         """
-        frame_vs_cluster = []
-        for i, frame in enumerate(self.data):
-            i = i * sieve
-            for k, v in clusters.items():
-                if any((frame == x).all() for x in v):
-                    frame_vs_cluster.append((i, k))
-                    break
-        frame_vs_cluster = np.array(frame_vs_cluster)
+        frame_vs_cluster = self._match_frames(clusters.items(), sieve)
         return frame_vs_cluster
+
+    def _match_frames(self, groups, sieve):
+        """
+        Pairs each frame in ``self.data`` with the first group that contains it.
+
+        Parameters
+        ----------
+        groups : iterable of (key, frames)
+            Groups in priority order, e.g. ``clusters.items()``.
+        sieve : int
+            The sieve value used to select the frames.
+
+        Returns
+        -------
+        numpy.ndarray
+            Array of ``(frame index * sieve, group key)`` rows, in frame order.
+            Frames found in no group are left out.
+
+        Notes
+        -----
+        A frame matches a member when ``(frame == member).all()``. When every
+        member is an array with the dtype and shape of the frames, and the dtype
+        is a plain float, integer or bool, this is done with a lookup table:
+        such values are equal exactly when their bytes are, once -0.0 is turned
+        into 0.0 and frames with NaN (never equal) are skipped. Otherwise every
+        frame is compared with every member.
+        """
+        groups = [(k, list(v)) for k, v in groups]
+        dtype, shape = self.data.dtype, self.data.shape[1:]
+        use_lookup = dtype.kind in 'biuf' and dtype.itemsize <= 8 and all(
+            isinstance(x, np.ndarray) and x.dtype == dtype and x.shape == shape
+            for _, v in groups for x in v)
+        matches = []
+        if not use_lookup:
+            for i, frame in enumerate(self.data):
+                for k, v in groups:
+                    if any((frame == x).all() for x in v):
+                        matches.append((i * sieve, k))
+                        break
+            return np.array(matches)
+
+        is_float = dtype.kind == 'f'
+        def key(frame):
+            if is_float:
+                if np.isnan(frame).any():
+                    return None
+                return (frame + 0.0).tobytes()
+            return frame.tobytes()
+
+        first_group = {}
+        for k, v in groups:
+            for x in v:
+                x_key = key(x)
+                if x_key is not None:
+                    first_group.setdefault(x_key, k)
+        for i, frame in enumerate(self.data):
+            frame_key = key(frame)
+            if frame_key is not None and frame_key in first_group:
+                matches.append((i * sieve, first_group[frame_key]))
+        return np.array(matches)
 
 
 def compute_scores(results):
