@@ -213,15 +213,18 @@ def calculate_comp_sim(matrix, metric, N_atoms=1):
     array([31, 34.375, 36.75, 27.75, 23.875])
     """
     N = len(matrix)
-    sq_data = matrix ** 2
     c_sum = np.sum(matrix, axis=0)
-    sq_sum = np.sum(sq_data, axis=0)
-    comp_csum = c_sum - matrix
-    comp_sqsum = sq_sum - sq_data
+    sq_sum = np.sum(matrix ** 2, axis=0)
     
     if metric == 'MSD':
-        comp_msd = np.sum(2 * ((N-1) * comp_sqsum - comp_csum ** 2), axis=1) / (N-1)**2
-        comp_sims = comp_msd / N_atoms
+        chunks = []
+        for start in range(0, max(N, 1), 2048):
+            rows = matrix[start:start + 2048]
+            comp_csum = c_sum - rows
+            comp_sqsum = sq_sum - rows ** 2
+            comp_msd = np.sum(2 * ((N-1) * comp_sqsum - comp_csum ** 2), axis=1) / (N-1)**2
+            chunks.append(comp_msd / N_atoms)
+        comp_sims = np.concatenate(chunks)
     
     else:
         comp_sims = []
@@ -533,6 +536,24 @@ def get_new_index_n(matrix, metric, selected_condensed, n, select_from_n, **kwar
     index = len(matrix) + 1
     
     # Calculate MSD for each unselected object and select the index with the highest value.
+    if metric == 'MSD':
+        data = np.asarray(matrix)
+        candidates = np.asarray(select_from_n)
+        values = []
+        for start in range(0, len(candidates), 2048):
+            objects = data[candidates[start:start + 2048]]
+            c_sum = selected_condensed + objects
+            sq_sum = sq_selected_condensed + (objects ** 2)
+            msd = np.sum(2 * (n_total * sq_sum - c_sum ** 2), axis=1) / (n_total ** 2)
+            norm_msd = msd / N_atoms
+            values.append(np.zeros(len(objects)) if n_total == 1 else norm_msd)
+        if values:
+            values = np.concatenate(values)
+            valid = values > min_value
+            if valid.any():
+                index = candidates[np.argmax(np.where(valid, values, -np.inf))]
+        return index
+
     for i in select_from_n:
         if metric == 'MSD':
             sim_index = extended_comparison([selected_condensed + matrix[i], sq_selected_condensed + (matrix[i] ** 2)],

@@ -300,3 +300,46 @@ def test_diversity_selection_strat_edge_case():
     X = np.array([[1, 2], [2, 2], [2, 3], [8, 7], [8, 8], [2, 9]])
     with pytest.raises(ValueError, match="Percentage is too low for the given matrix size"):
         bts.diversity_selection(X, 10, 'MSD', N_atoms=1, method='strat', start='medoid')
+
+def _reference_comp_sim(matrix, N_atoms):
+    """The original MSD complementary similarity, kept to check the chunked version."""
+    N = len(matrix)
+    sq_data = matrix ** 2
+    c_sum = np.sum(matrix, axis=0)
+    sq_sum = np.sum(sq_data, axis=0)
+    comp_msd = np.sum(2 * ((N-1) * (sq_sum - sq_data) - (c_sum - matrix) ** 2), axis=1) / (N-1)**2
+    return comp_msd / N_atoms
+
+
+def _reference_new_index_n(matrix, selected_condensed, sq_selected_condensed, n, select_from_n, N_atoms):
+    """The original one-object-at-a-time MSD greedy step."""
+    min_value, index = -1, len(matrix) + 1
+    for i in select_from_n:
+        value = bts.extended_comparison([selected_condensed + matrix[i], sq_selected_condensed + matrix[i] ** 2],
+                                        data_type='condensed', metric='MSD', N=n + 1, N_atoms=N_atoms)
+        if value > min_value:
+            min_value, index = value, i
+    return index
+
+
+@pytest.mark.parametrize('dtype', [np.float64, np.float32, np.int64])
+@pytest.mark.parametrize('n_samples', [1, 2, 5000])
+def test_comp_sim_and_new_index_match_reference(dtype, n_samples):
+    """
+    The chunked and vectorized MSD paths give exactly the original values and picks.
+    """
+    rng = np.random.default_rng(0)
+    data = (rng.normal(size=(n_samples, 30)) * 10 + 1e3).astype(dtype)
+    data[rng.integers(n_samples, size=n_samples // 4)] = data[0]
+    with np.errstate(all='ignore'):
+        expected = _reference_comp_sim(data, N_atoms=7)
+        result = bts.calculate_comp_sim(data, 'MSD', N_atoms=7)
+    assert result.dtype == expected.dtype
+    assert np.array_equal(result, expected, equal_nan=True)
+    for k in range(min(n_samples, 4)):
+        selected = list(range(k))
+        c_sum = np.sum(data[selected], axis=0) if k else np.sum(np.array([]), axis=0)
+        sq_sum = np.sum(data[selected] ** 2, axis=0) if k else np.sum(np.array([]) ** 2, axis=0)
+        candidates = np.delete(np.arange(n_samples), selected)
+        assert bts.get_new_index_n(data, 'MSD', c_sum, k, candidates, sq_selected_condensed=sq_sum,
+                                   N_atoms=7) == _reference_new_index_n(data, c_sum, sq_sum, k, candidates, 7)
