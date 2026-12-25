@@ -98,3 +98,16 @@ def test_calc_comp_sim(bit_data):
     for i, j in zip(comp_sim, expected_comp_sim):
         assert i[0] == j[0]
         assert abs(i[1] - j[1]) < 1e-10
+
+
+@pytest.mark.parametrize('func', [esim.calc_medoid, esim.calc_outlier, esim.calc_comp_sim])
+def test_c_total_argument(bit_data, c_sum, func):
+    """
+    Passing the column-wise sum gives the same result as letting the
+    function compute it, and a sum of the wrong length is rejected.
+    """
+    expected = func(bit_data)
+    assert func(bit_data, c_total=c_sum) == expected
+    assert func(bit_data, c_total=list(c_sum)) == expected
+    with pytest.raises(ValueError, match='Dimensions'):
+        func(bit_data, c_total=c_sum[:-1])

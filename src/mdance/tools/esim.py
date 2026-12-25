@@ -451,8 +451,8 @@ def calc_medoid(data, n_ary = 'RR', w_factor = 'fraction', weight = 'nw', c_tota
     int
         The index of the medoid.
     """
-    if c_total and len(data[0]) != c_total: raise ValueError("Dimensions of objects and columnwise sum differ")
-    elif not c_total: c_total = np.sum(data, axis = 0)
+    if c_total is None: c_total = np.sum(data, axis = 0)
+    elif len(data[0]) != len(c_total): raise ValueError("Dimensions of objects and columnwise sum differ")
     n_objects = len(data)
     index = n_objects + 1
     min_sim = 1.01
@@ -495,8 +495,8 @@ def calc_outlier(data, n_ary = 'RR', w_factor = 'fraction', weight = 'nw', c_tot
     int
         The index of the outlier.
     """
-    if c_total and len(data[0]) != c_total: raise ValueError("Dimensions of objects and columnwise sum differ")
-    elif not c_total: c_total = np.sum(data, axis = 0)
+    if c_total is None: c_total = np.sum(data, axis = 0)
+    elif len(data[0]) != len(c_total): raise ValueError("Dimensions of objects and columnwise sum differ")
     n_objects = len(data)
     index = n_objects + 1
     max_sim = -0.01
@@ -544,8 +544,8 @@ def calc_comp_sim(data, c_threshold = None, n_ary = 'RR', w_factor = 'fraction',
     list
         A list with the complementary similarities of all the molecules in the set.
     """
-    if c_total and len(data[0]) != c_total: raise ValueError("Dimensions of objects and columnwise sum differ")
-    elif not c_total: c_total = np.sum(data, axis = 0)
+    if c_total is None: c_total = np.sum(data, axis = 0)
+    elif len(data[0]) != len(c_total): raise ValueError("Dimensions of objects and columnwise sum differ")
 
     n_objects = len(data)   
     comp_sums = c_total - data
